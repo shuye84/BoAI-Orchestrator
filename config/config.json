@@ -1,0 +1,14 @@
+{
+  "mode": "mock",
+  "providers": {
+    "nvidia": { "base_url": "https://integrate.api.nvidia.com/v1", "api_key_env": "NVIDIA_API_KEY" },
+    "gemini": { "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/", "api_key_env": "GEMINI_API_KEY" }
+  },
+  "roles": {
+    "research": { "provider": "nvidia", "model": "MODEL_NAME" },
+    "analysis": { "provider": "gemini", "model": "MODEL_NAME" },
+    "writing": { "provider": "nvidia", "model": "MODEL_NAME" },
+    "reviewer": { "type": "human", "provider": null, "model": null }
+  },
+  "workflow": { "max_rewrites": 1 }
+}
