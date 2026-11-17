@@ -1,6 +1,6 @@
 """Writing step: receives the analysis output and returns a result dict."""
 
-import providers
+from . import providers
 
 ROLE = "writing"
 

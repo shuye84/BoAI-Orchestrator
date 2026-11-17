@@ -1,13 +1,12 @@
-"""BoAI Orchestrator entry point: config loading only (no workflow, no model calls)."""
+"""BoAI Orchestrator entry point: CLI, config loading, and handing off to the workflow."""
 
+import argparse
 import json
 import os
 import sys
 from pathlib import Path
 
-import analysis
-import research
-import writing
+from . import workflow
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG_PATH = ROOT / "config" / "config.json"
@@ -71,31 +70,42 @@ def print_summary(config, dotenv):
         print(f"  {name} ({provider['api_key_env']}): {status}")
 
 
-def run_step(name, func, value, config):
-    """Run one step; any error names the failing step and the reason."""
-    try:
-        result = func(value, config)
-    except Exception as exc:
-        sys.exit(f"Error in step '{name}': {type(exc).__name__}: {exc}")
-    print(json.dumps(result, indent=2, ensure_ascii=False))
-    return result
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(prog="boai")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    run_parser = subparsers.add_parser("run", help="run the fixed pipeline on the demo task")
+    run_parser.add_argument(
+        "--mode",
+        choices=("mock", "real"),
+        help="override config.json mode for this run only (not written back)",
+    )
+    return parser.parse_args(argv)
 
 
-def run_pipeline(config):
-    """Fixed order: research -> analysis -> writing. Each output feeds the next step."""
-    print("\n--- demo pipeline ---")
-    research_result = run_step("research", research.run, DEMO_TASK, config)
-    analysis_result = run_step("analysis", analysis.run, research_result["output"], config)
-    run_step("writing", writing.run, analysis_result["output"], config)
-    print("DONE")
-
-
-def main():
+def main(argv=None):
+    args = parse_args(argv)
     config = load_config(CONFIG_PATH)
+    if args.mode:
+        config["mode"] = args.mode  # in-memory override only
     dotenv = load_dotenv(ENV_PATH)
     print_summary(config, dotenv)
-    run_pipeline(config)
+    print()
+
+    try:
+        result = workflow.run(DEMO_TASK, config)
+    except workflow.WorkflowError as exc:
+        print(f"Run {exc.run_id} failed at step '{exc.step}'. Partial results: {exc.run_dir}",
+              file=sys.stderr)
+        return 1
+
+    print()
+    print(f"RUN_ID: {result['run_id']}")
+    print(f"RUN_DIR: {result['run_dir']}")
+    print(f"Status: {result['status']}")
+    print("待审核：人工审核功能将在 WP4 实现。")
+    print("DONE")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

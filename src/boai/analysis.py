@@ -1,6 +1,6 @@
 """Analysis step: receives the research output and returns a result dict."""
 
-import providers
+from . import providers
 
 ROLE = "analysis"
 

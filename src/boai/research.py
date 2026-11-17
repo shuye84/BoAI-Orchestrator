@@ -1,6 +1,6 @@
 """Research step: receives the task text and returns a result dict."""
 
-import providers
+from . import providers
 
 ROLE = "research"
 
