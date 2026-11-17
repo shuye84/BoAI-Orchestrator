@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import workflow
+from . import review, workflow
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG_PATH = ROOT / "config" / "config.json"
@@ -97,12 +97,15 @@ def main(argv=None):
         print(f"Run {exc.run_id} failed at step '{exc.step}'. Partial results: {exc.run_dir}",
               file=sys.stderr)
         return 1
+    except review.ReviewAborted as exc:
+        print(f"Run {exc.run_id} incomplete: review aborted. Partial results: {exc.run_dir}",
+              file=sys.stderr)
+        return 1
 
     print()
     print(f"RUN_ID: {result['run_id']}")
     print(f"RUN_DIR: {result['run_dir']}")
     print(f"Status: {result['status']}")
-    print("待审核：人工审核功能将在 WP4 实现。")
     print("DONE")
     return 0
 

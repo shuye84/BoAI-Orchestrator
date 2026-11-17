@@ -9,7 +9,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from . import analysis, research, writing
+from . import analysis, research, review, writing
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNS_DIR = ROOT / "runs"
@@ -43,8 +43,8 @@ def create_run_dir(runs_dir=RUNS_DIR):
         return run_id, run_dir
 
 
-def save_json(run_dir, step, record):
-    path = run_dir / f"{step}.json"
+def save_json(run_dir, step, record, filename=None):
+    path = run_dir / (filename or f"{step}.json")
     path.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
@@ -69,22 +69,52 @@ def failure_record(step, step_input, config, exc):
     }
 
 
-def run_step(step, func, step_input, config, run_id, run_dir):
+def build_rewrite_input(task, research_output, analysis_output, previous_writing, feedback):
+    return (
+        f"TASK:\n{task}\n\n"
+        f"RESEARCH:\n{research_output}\n\n"
+        f"ANALYSIS:\n{analysis_output}\n\n"
+        f"PREVIOUS_WRITING:\n{previous_writing}\n\n"
+        f"REVIEW_FEEDBACK:\n{feedback}"
+    )
+
+
+def validate_max_rewrites(config):
+    """Accept only the integers 0 and 1 (bool is rejected explicitly)."""
+    value = config["workflow"]["max_rewrites"]
+    if type(value) is not int or value not in (0, 1):
+        raise ValueError(
+            f"workflow.max_rewrites must be the integer 0 or 1, "
+            f"got {value!r} ({type(value).__name__})"
+        )
+    return value
+
+
+def persisted_feedback(run_dir):
+    """Read the latest rejected feedback back from the saved review.json."""
+    saved = json.loads((run_dir / "review.json").read_text(encoding="utf-8"))
+    rejected = [event for event in saved["events"] if event["decision"] == "rejected"]
+    return rejected[-1]["feedback"]
+
+
+def run_step(step, func, step_input, config, run_id, run_dir, filename=None, label=None):
     """Run one role, save its JSON, and raise WorkflowError if it failed."""
-    print(f"[RUN] {step}")
+    label = label or step
+    print(f"[RUN] {label}")
     try:
         result = func(step_input, config)
     except Exception as exc:
-        save_json(run_dir, step, failure_record(step, step_input, config, exc))
-        print(f"[FAILED] {step}")
+        save_json(run_dir, step, failure_record(step, step_input, config, exc), filename)
+        print(f"[FAILED] {label}")
         print(f"Error in step '{step}': {type(exc).__name__}: {exc}")
         raise WorkflowError(step, type(exc).__name__, str(exc), run_id, str(run_dir)) from exc
-    save_json(run_dir, step, result)
-    print(f"[OK] {step}")
+    save_json(run_dir, step, result, filename)
+    print(f"[OK] {label}")
     return result
 
 
 def run(task, config):
+    max_rewrites = validate_max_rewrites(config)
     run_id, run_dir = create_run_dir()
     steps = {}
 
@@ -98,9 +128,48 @@ def run(task, config):
     )
     steps["writing"] = run_step("writing", writing.run, writing_input, config, run_id, run_dir)
 
+    # Human review starts only after the first draft was written successfully.
+    record = review.new_record(run_id, max_rewrites)
+    review.save(run_dir, record)
+
+    decision = review.review_round(record, run_dir, 1, "writing.json", steps["writing"]["output"])
+    if decision == "approved":
+        record["final_status"] = "approved"
+        review.save(run_dir, record)
+    elif max_rewrites == 0:
+        record["final_status"] = "rejected"
+        review.save(run_dir, record)
+    else:
+        # Rejection event and rewrite counter reach disk together, before the rewrite starts.
+        record["rewrites_used"] = 1
+        review.save(run_dir, record)
+
+        rewrite_input = build_rewrite_input(
+            task,
+            steps["research"]["output"],
+            steps["analysis"]["output"],
+            steps["writing"]["output"],
+            persisted_feedback(run_dir),
+        )
+        try:
+            steps["writing_rewrite"] = run_step(
+                "writing", writing.run, rewrite_input, config, run_id, run_dir,
+                filename="writing_rewrite.json", label="writing (rewrite)",
+            )
+        except WorkflowError:
+            record["final_status"] = "failed"
+            review.save(run_dir, record)
+            raise
+
+        decision = review.review_round(
+            record, run_dir, 2, "writing_rewrite.json", steps["writing_rewrite"]["output"]
+        )
+        record["final_status"] = decision
+        review.save(run_dir, record)
+
     return {
         "run_id": run_id,
         "run_dir": str(run_dir),
-        "status": "completed",
+        "status": record["final_status"],
         "steps": steps,
     }
