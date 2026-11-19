@@ -44,8 +44,9 @@ def create_run_dir(runs_dir=RUNS_DIR):
 
 
 def save_json(run_dir, step, record, filename=None):
+    from . import storage
     path = run_dir / (filename or f"{step}.json")
-    path.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    storage.write_json(path, record)
 
 
 def build_analysis_input(task, research_output):

@@ -30,8 +30,9 @@ def new_record(run_id, max_rewrites):
 
 
 def save(run_dir, record):
+    from . import storage
     path = Path(run_dir) / "review.json"
-    path.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    storage.write_json(path, record)
 
 
 def _append_event(record, round_no, decision, feedback, writing_file):
