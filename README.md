@@ -235,4 +235,4 @@ record is included as [`docs/WP6_R0_RESULT.md`](docs/WP6_R0_RESULT.md).
 
 WP6 is implemented, tested and committed. The program runs end to end in both modes with the configuration above.
 
-No license file has been added yet.
+This project is licensed under the [MIT License](LICENSE).
