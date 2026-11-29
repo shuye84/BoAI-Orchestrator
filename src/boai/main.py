@@ -306,6 +306,33 @@ def show(run_id):
     return 1 if broken else 0
 
 
+def preflight_real(config):
+    """Check what the REAL run will actually use. Called with the exact config passed to workflow.run.
+
+    Keys are checked in os.environ after .env injection, which is exactly what providers.py reads.
+    An empty value (for example an exported empty variable) counts as missing.
+    """
+    problems = []
+    providers_cfg = config["providers"]
+    for role, spec in config["roles"].items():
+        if not isinstance(spec, dict) or spec.get("type") == "human":
+            continue
+        provider = spec.get("provider")
+        if provider not in providers_cfg:
+            problems.append(f"role '{role}': provider {provider!r} is not defined in providers")
+        else:
+            key_env = providers_cfg[provider]["api_key_env"]
+            if not os.environ.get(key_env):
+                problems.append(f"role '{role}': API key {key_env} (provider '{provider}') is missing or empty")
+        model = spec.get("model")
+        if not isinstance(model, str) or not model.strip() or model == "MODEL_NAME":
+            problems.append(f"role '{role}': model is not set (got {model!r})")
+    if config["workflow"]["max_rewrites"] != 0 and not isinstance(config["roles"].get("rewrite"), dict):
+        problems.append("role 'rewrite': not defined in roles (required in real mode when max_rewrites is not 0)")
+    if problems:
+        sys.exit("Error: REAL mode preflight failed:\n  " + "\n  ".join(problems))
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(prog="boai")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -328,8 +355,12 @@ def main(argv=None):
     if args.mode:
         config["mode"] = args.mode  # in-memory override only
     dotenv = load_dotenv(ENV_PATH)
+    for name, value in dotenv.items():
+        os.environ.setdefault(name, value)  # real environment variables keep priority
     print_summary(config, dotenv)
     print()
+    if config["mode"] == "real":  # effective mode, after the --mode override
+        preflight_real(config)
 
     try:
         result = workflow.run(DEMO_TASK, config)

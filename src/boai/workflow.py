@@ -57,8 +57,8 @@ def build_writing_input(task, research_output, analysis_output):
     return f"TASK:\n{task}\n\nRESEARCH:\n{research_output}\n\nANALYSIS:\n{analysis_output}"
 
 
-def failure_record(step, step_input, config, exc):
-    spec = (config.get("roles") or {}).get(step) or {}
+def failure_record(step, step_input, config, exc, role=None):
+    spec = (config.get("roles") or {}).get(role or step) or {}
     return {
         "step": step,
         "provider": spec.get("provider"),
@@ -98,14 +98,14 @@ def persisted_feedback(run_dir):
     return rejected[-1]["feedback"]
 
 
-def run_step(step, func, step_input, config, run_id, run_dir, filename=None, label=None):
+def run_step(step, func, step_input, config, run_id, run_dir, filename=None, label=None, role=None):
     """Run one role, save its JSON, and raise WorkflowError if it failed."""
     label = label or step
     print(f"[RUN] {label}")
     try:
         result = func(step_input, config)
     except Exception as exc:
-        save_json(run_dir, step, failure_record(step, step_input, config, exc), filename)
+        save_json(run_dir, step, failure_record(step, step_input, config, exc, role), filename)
         print(f"[FAILED] {label}")
         print(f"Error in step '{step}': {type(exc).__name__}: {exc}")
         raise WorkflowError(step, type(exc).__name__, str(exc), run_id, str(run_dir)) from exc
@@ -154,8 +154,9 @@ def run(task, config):
         )
         try:
             steps["writing_rewrite"] = run_step(
-                "writing", writing.run, rewrite_input, config, run_id, run_dir,
+                "writing", writing.run_rewrite, rewrite_input, config, run_id, run_dir,
                 filename="writing_rewrite.json", label="writing (rewrite)",
+                role="rewrite" if config["mode"] == "real" else None,
             )
         except WorkflowError:
             record["final_status"] = "failed"

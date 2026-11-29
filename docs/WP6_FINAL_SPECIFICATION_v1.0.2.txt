@@ -1,0 +1,283 @@
+BoAI Orchestrator — WP6 Final Specification v1.0.2
+状态：待博和 GPT 最终审查。审查通过、博签署后生效；生效前 Kiro 不得动工。
+来历：PROPOSAL v2（2026-11-20 晚）经 GPT 技术审查并入四条修正与两点
+      补充，形成 v1.0；博随后提出四项修正，形成本 v1.0.1。工作范围
+      与 D1–D8 决策与 v1.0 完全一致，不扩大、不删减、不重新讨论。
+版本变更（v1.0 → v1.0.1，仅以下四处）：
+  修正一（第 3.4 节）：API Key 脱敏补异常链安全——ProviderError 须
+      以 from None 切断异常链、不得保留原始异常对象，脱敏匹配
+      口径写明；
+  修正二（第 4.2 节）：REAL 预检与实际执行配置保持一致——预检
+      对象必须是覆盖后将真正传给 workflow.run 的同一个 config
+      对象，检查范围与实际执行严格一致，不多查、不少查；
+  修正三（第 7 节 R7b）：超时测试严格限制在项目副本——正本超时
+      常量恒为 120，不许在正本临时改动，演练后以 git status
+      核对正本无差异；
+  修正四（第 4.2 节）：REAL 预检依据最终生效的运行模式（--mode
+      覆盖之后），不依据配置文件原始值——文件写 mock 而 --mode
+      real 时必须预检，文件写 real 而 --mode mock 时不预检。
+版本变更（v1.0.1 → v1.0.2，仅以下两处）：第 3.4 节「异常链安全」
+      按博 2026-11-20 修订版整条替换（from None 只抑制显示、不
+      清除 __context__，须先退出 except 块再抛出，并以程序断言
+      验证 __cause__/__context__ 均为 None）；第 7 节 R6 相应
+      增加异常链断言。工作范围与 D1–D8 不变。
+基线：git 提交 bf8a8db（WP1–WP5 已验收）。本规格与 bf8a8db 代码的
+      对应关系已由 Muse 于 2026-11-20 回读全部源码核对。
+时间锚：2026-12-03 功能冻结；12-04 最终检查与提交；硬死线
+      2026-12-05 06:00（北京时间）。
+
+============================================================
+第 0 节  WP6 只做这一件事
+============================================================
+
+在现有 Research → Analysis → Writing 流水线之上，把 providers.py
+的 REAL 分支从 NotImplementedError 变成真实模型调用。第一版验收线：
+一个真实模型（一个供应商、一个模型名，三个角色共用）完整跑通
+三步真调用 → 人工审核 →（如被驳回）真重写，结果可靠落盘、失败
+可定位。MOCK 行为与 bf8a8db 逐项一致。
+
+明确不做：自动重试、流式输出、JSON 模式/结构化输出解析、用量
+统计、第二/第三家供应商的正式分工（NIM 只作 D1 备选退路）、Grok
+接入、Web 界面、任何 JSON 结构/字段/状态值变更、max_rewrites 变更。
+
+============================================================
+第 1 节  不动清单（WP1–WP5 已验收成果）
+============================================================
+
+- workflow.py、review.py、storage.py：禁止修改。
+- 流水线顺序、复合输入构建（build_analysis_input /
+  build_writing_input / build_rewrite_input）、run 目录规则、
+  failure_record 结构、review.json 结构与事件语义、show 命令：
+  全部保持 bf8a8db 行为。
+- 步骤记录字段（step/provider/model/input/output/status，失败时
+  加 error{type,message}）：一字不改。
+- .gitignore、.kiro/steering/、runs/ 既有数据：禁止修改。
+- .env 由博本人维护，Kiro 不读、不改、不提交。
+
+============================================================
+第 2 节  决策记录（D1–D8，待博签署确认）
+============================================================
+
+D1 首发供应商＝Gemini（官方 OpenAI 兼容入口）；NVIDIA NIM 为
+   备选退路（触发条件见第 7 节 R0）。
+D2 模型名不提前锁死：接入当天按 Gemini 官方免费档清单核对后
+   填 config，三个角色填同一个名；填入前报博确认。
+D3 依赖路线＝OpenAI Python SDK；新增 requirements.txt 一行
+   openai，版本范围按接入当天 PyPI 当前稳定版锁定大版本。
+D4 complete() 增加可选参数 endpoint（值＝config["providers"]
+   [供应商名] 字典）；三个步骤模块各多传一个实参（.get() 取）。
+D5 单次调用超时＝120 秒（providers.py 内单一常量
+   REQUEST_TIMEOUT_SECONDS = 120）。不设自动重试（max_retries=0）。
+D6 提交版 config.json 的 mode 默认值保持 "mock"；REAL 验收与
+   演示用 --mode real 覆盖参数（只改内存、不回写）。
+D7 三条角色系统提示词采用第 3 节建议稿原文。
+D8 异常演练采用第 7 节 R7a/R7b/R7c 拆分口径，全部在项目副本上
+   进行；429 只走查代码路径，不实测。
+
+============================================================
+第 3 节  providers.py 实现规格（主改文件）
+============================================================
+
+3.1 签名：complete(provider, model, prompt, mode, endpoint=None)。
+    mode="mock" 时行为与 bf8a8db 逐字一致，endpoint 被忽略；
+    mode="real" 走 3.2；其他 mode 维持现有 ValueError。
+3.2 _real_complete(provider, model, prompt, endpoint) 执行顺序
+    （顺序冻结，前四步任一失败都不许发出网络请求）：
+    (1) 解析 prompt 首行：必须以 "ROLE=" 开头，否则 ValueError
+        （与 mock 同款）；角色名必须属于 {research, analysis,
+        writing} 且非空，未知/空角色 → ValueError；
+    (2) endpoint 为 None 或缺 base_url / api_key_env → ValueError
+        （指明缺哪个供应商的哪项配置）；
+    (3) 按 api_key_env 给出的变量名从 os.environ 读 key，读不到
+        或为空 → ValueError（只写变量名，永不写值）；
+    (4) 按角色查系统提示词表（3.3）；正文＝剥掉首行后的其余
+        部分，原样不改写、不截断；
+    (5) 建 OpenAI 客户端：OpenAI(base_url=endpoint["base_url"],
+        api_key=<第 (3) 步的值>, timeout=REQUEST_TIMEOUT_SECONDS,
+        max_retries=0)；客户端按次创建、用完即弃；
+    (6) 调 chat.completions.create，请求只带 model 与 messages
+        （system＝3.3 对应文本，user＝第 (4) 步正文），不设
+        temperature 等任何额外参数；
+    (7) 取 choices[0].message.content：必须是字符串且 strip 后
+        非空，否则 ValueError（写明供应商/模型与「空响应」）；
+    (8) 返回该字符串。
+3.3 系统提示词（D7 定稿，英文原文）：
+    research: "You are the research step of a multi-AI orchestration
+    pipeline. Gather and organize the key facts and context needed
+    for the task. Be factual and concise."
+    analysis: "You are the analysis step of a multi-AI orchestration
+    pipeline. Analyze the task and the research provided: identify
+    the core points, structure, and implications. Be clear and
+    concise."
+    writing: "You are the writing step of a multi-AI orchestration
+    pipeline. Write the final piece based on the task, research,
+    and analysis provided. If previous writing and review feedback
+    are included, revise according to the feedback."
+3.4 异常包装与脱敏（安全边界，实现要求，非事后抽查）：
+    - 第 (5)(6) 步的一切异常在 providers 内捕获：把 str(exc) 中
+      出现的当前 key 值全部替换为 "***" 后，抛项目异常
+      ProviderError，其 str 为 "<原异常类名>: <脱敏后文本>"。
+      落盘后果：error.type 为 "ProviderError"，error.message 以
+      原 SDK 异常类名开头（如 "AuthenticationError: ..."）——
+      定位信息保留在 message 里，key 不可能出现在记录中。
+    - 脱敏匹配口径：以当前 key 值全文为匹配串做替换，含其出现
+      在 "Bearer <key>"、请求头回显等上下文中的情形；key 为
+      空时跳过替换（预检与 3.2 第 (3) 步已保证实际调用时 key
+      非空）。
+    - 异常链安全（博 2026-11-20 修订版，逐条冻结）：
+      (1) 捕获原始异常时，只许提取两样东西：原始异常类名、
+          经当前 key 脱敏后的 str(exc) 文本（均为普通字符串）；
+          不得把原始异常对象保存到 ProviderError 的属性、
+          日志或其他任何持久化数据中；
+      (2) 必须先退出捕获原始异常的 except 代码块，再在块外
+          抛出 ProviderError，并使用 raise ... from None；
+      (3) 验收必须以程序断言验证最终 ProviderError 的
+          __cause__ is None 且 __context__ is None，不能只
+          验证 traceback 不显示原始异常；
+      (4) 无法满足上述条件时，不得认为脱敏验收通过（见第 7
+          节 R6 的链断言）。
+      理由：raise ... from None 只抑制异常链的显示，并不
+      清除 __context__——若在原始异常仍处于活动上下文时于
+      except 块内直接抛出新异常，新异常的 __context__ 仍
+      指向原始异常对象，原始未脱敏文本仍可被任何遍历异常
+      链的环节（日志、崩溃报告、调试器）读出。先提取类名
+      与脱敏文本、退出 except 块、再抛出，才能保证链上
+      无原始异常。
+    - 本文件自抛的 ValueError 文案只许含：角色名、供应商名、
+      模型名、变量名、配置项名；永不含 key 值、请求头、客户端
+      对象 repr。
+    - 禁止把完整请求头、Authorization、客户端对象写入任何
+      print、日志、异常或落盘 JSON。
+
+============================================================
+第 4 节  main.py 改动规格（两处，均只在 run 路径）
+============================================================
+
+4.1 .env 注入：load_dotenv(ENV_PATH) 之后，把读到的键值以
+    os.environ.setdefault 注入（真实环境变量优先，与现有
+    get_api_key 优先级一致）。show 路径不受影响。
+4.2 REAL 预检（依据最终生效的运行模式与配置，不依据配置文件
+    原始值）：
+    - 位置与时机：main() 中 --mode 覆盖应用之后、workflow.run
+      之前。预检判断与检查的对象，必须是覆盖之后将真正传给
+      workflow.run 的同一个 config 对象；不得重新读配置文件，
+      不得使用覆盖前的任何值——保证预检所查与实际执行所用
+      严格一致。
+    - 是否预检只看最终生效 mode：生效 mode 为 "real" 才预检
+      （含文件写 mock 而 --mode real 的情形，必须预检）；
+      生效 mode 为 "mock" 时不做预检（即使文件里写的是
+      real）。
+    - 检查范围与实际执行范围严格一致：逐个检查生效配置中
+      全部非人工角色将实际使用的供应商、key 变量与模型名——
+      ①供应商名在生效 config["providers"] 中存在；②该供应商
+      api_key_env 对应的 key 有值（get_api_key 口径）；③model
+      非空且不等于占位 "MODEL_NAME"。不多查（未被任何角色
+      使用的供应商不查），不少查。
+    - 任一不过 → 按 load_config 同款风格 sys.exit 报清缺什么，
+      退出码 1，且不创建 runs/ 新文件夹。
+4.3 load_config、print_summary、show 命令、退出码口径：不改。
+    print_summary 继续只显示 key 的 set/missing 状态，不显示值。
+
+============================================================
+第 5 节  步骤模块、config 与依赖
+============================================================
+
+5.1 research.py / analysis.py / writing.py：各只改 complete()
+    调用一行，多传实参 config["providers"].get(spec["provider"])
+    作为 endpoint；prompt 拼法（"ROLE=<角色>\n<输入>"）、返回
+    字典、其余逻辑不改。步骤记录 provider 字段仍为供应商名。
+5.2 config/config.json：只改 roles 段——第一版三个角色的
+    provider 统一为 "gemini"，model 统一填 D2 核定的同一个名；
+    mode 保持 "mock"（D6）；providers 段与 workflow 段不改。
+5.3 requirements.txt（新增）：一行 openai（版本范围按 D3）。
+    安装由博在本机执行；Kiro 不改本机环境配置。
+
+============================================================
+第 6 节  异常行为口径（验收按行为，不按异常类名）
+============================================================
+
+总通道不变：providers 抛出的异常经 workflow.run_step 捕获 →
+failure_record 落盘（status="failed"，error{type,message}）→
+WorkflowError → main 退出码 1；审核开始前失败不创建 review.json。
+
+行为验收口径（冻结）：
+- 任一真实调用失败（超时、认证失败、限流、网络异常、模型名
+  错误、空响应）：当前步骤必须 failed 落盘，记录中可定位到
+  供应商、模型与错误原因；流水线不得继续进入下一步；退出码 1。
+- 具体异常类名以实际 SDK 返回为准，不预设。常见映射仅作参考：
+  401→AuthenticationError、429→RateLimitError、404→NotFoundError、
+  400→BadRequestError、超时→APITimeoutError、连接类→
+  APIConnectionError（经 3.4 包装后 error.type 为 ProviderError，
+  原类名见 error.message 开头）。
+- 失败即停：不重试、不退避、不换模型兜底；何时重跑由人决定。
+- Ctrl-C 等既有行为沿用 WP4 口径，不在本包变更。
+
+============================================================
+第 7 节  验收（顺序冻结，前一步不过不许进下一步）
+============================================================
+
+顺序：①实现 REAL 分支 → ②M 组回归全过 → ③R0 最小请求门 →
+④R 组真实流程 → ⑤R7 异常演练与安全检查 → ⑥Git 提交。
+真实调用总预算上限 40 次（全真一轮 3 次、含重写 4 次）。
+
+M 组（离线回归，基线 bf8a8db）：
+- M1 mock 全程 approve：三步 status=ok、final_status=approved。
+- M2 mock reject→重写→approve：writing_rewrite.json 存在、events=2。
+- M3 mock reject→再 reject：final_status=rejected。
+- M4 show 一个 WP5 期旧运行与一个新 mock 运行：结构与基线一致。
+- M5 拔掉 .env 后 mock 仍跑通（mock 不验 key、不发网络请求）。
+R0 最小请求门（Gemini 首发门槛，仓库外临时脚本，不提交）：
+- 用接入当天核定的模型名发一条最小 chat.completions 请求（含
+  system 消息），验证端点、key、模型名、system 兼容性四件事；
+- 成功 → 进 R 组；若属兼容层问题且 30 分钟内无解 → 按 D1
+  切换 NIM 首发（config 指派与模型名随之换，规格其余条款不变），
+  不在现场无限排查。
+R 组（真实 API）：
+- R1 缺 key 预检：临时改名 .env 后 --mode real → 启动即报错
+  指明变量、runs/ 无新文件夹、退出码 1；--mode mock 同环境跑通。
+- R2 占位模型预检：model 留 "MODEL_NAME" → 同 R1 口径拦下。
+- R3 全真一轮 approve：三步 JSON 的 provider/model 与 config
+  一致、output 为真模型文本（无 "[MOCK" 回显、input 原文完整）、
+  final_status=approved。
+- R4 全真 reject→重写→approve：重写稿为真模型输出、review.json
+  events 与计数符合 WP4 口径。
+- R5 错模型名：临时填错 → 当前步骤 failed 落盘、可定位供应商/
+  模型/原因、不进下一步、退出码 1、review.json 未创建；异常
+  类名以实际返回为准；改回即恢复。
+- R6 错 key（由博本人把 key 临时改成假串）：步骤 failed 落盘、
+  退出码 1；核查该运行全部 JSON 与终端输出：既不含假串、也不
+  含真实 key（验证 3.4 脱敏真实生效，不靠假设）；另以临时
+  脚本直接调用 providers.complete 触发一次失败，断言捕获到
+  的 ProviderError 的 __cause__ is None 且 __context__ is
+  None（验证 3.4 异常链安全），断言不过则 R6 不通过、脱敏
+  验收不通过。
+R7 异常演练（全部在项目副本上做，不碰正本与既有 runs/ 数据）：
+- R7a 连接拒绝：副本 base_url 改 http://127.0.0.1:59999/v1 →
+  连接类异常落盘（行为同第 6 节口径）。
+- R7b 请求超时（严格限制在项目副本内）：只许在副本中把超时
+  常量改 1 秒后打真实端点 → 超时类异常落盘；若 3 次内未
+  复现，改用本地静默监听（接受连接不回应的小脚本，脚本本身
+  也只放在副本或项目外临时目录）复现。正本 providers.py 的
+  超时常量在任何时刻都保持 120（D5），不许在正本「临时改、
+  验完改回」；R7b 的一切改动（常量、base_url、脚本）不得
+  进入正本。演练结束后以 git status 核对正本工作区无差异。
+  R7a 与 R7b 不得互相冒充。
+- R7c 限流 429：只走查代码路径（SDK 异常 → 3.4 包装 →
+  failure_record），不实测、不为触发它消耗额度。
+关包标准：M 组全过、R0 过、R1–R6 全过、R7a/R7b 落盘正确、
+R7c 走查通过、至少一轮 REAL 运行 final_status=approved 且三步
+均为真输出。
+
+============================================================
+第 8 节  提交纪律
+============================================================
+
+- 提交前人工核查：用真实 key 全文在本机仓库与 runs/ 内搜索，
+  零命中才许提交；.env 不进提交（.gitignore 已有，再核一遍）。
+- 提交版在无 key、无网络环境下 --mode mock 必须能完整跑通
+  （演示兜底），提交前实测一次。
+- 代码写完不等于 WP6 完成：第 7 节顺序全部走完、关包标准
+  全过，才算关包。
+
+—— 规格完。博签署（确认 D1–D8）后生效，下一步：Kiro 按本规格
+   实现 → Muse 逐行复核 → 博按第 7 节亲手验收。

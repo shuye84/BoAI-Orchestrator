@@ -5,9 +5,10 @@
     "gemini": { "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/", "api_key_env": "GEMINI_API_KEY" }
   },
   "roles": {
-    "research": { "provider": "nvidia", "model": "MODEL_NAME" },
-    "analysis": { "provider": "gemini", "model": "MODEL_NAME" },
-    "writing": { "provider": "nvidia", "model": "MODEL_NAME" },
+    "research": { "provider": "gemini", "model": "gemini-2.5-flash" },
+    "analysis": { "provider": "nvidia", "model": "nvidia/nemotron-3.5-lightning-30b-a3b" },
+    "writing": { "provider": "gemini", "model": "gemini-3.1-flash-lite" },
+    "rewrite": { "provider": "nvidia", "model": "nvidia/nemotron-3.5-lightning-30b-a3b" },
     "reviewer": { "type": "human", "provider": null, "model": null }
   },
   "workflow": { "max_rewrites": 1 }
